@@ -36,17 +36,24 @@ export interface ClipService {
 }
 
 const MAX_STORED_CLIPS = 30;
+const MAX_CONCURRENT_FFMPEG_JOBS = 2;
+const FFMPEG_TIMEOUT_MS = 5 * 60 * 1000;
 
 export function buildFfmpegArgs(input: BuildFfmpegArgsInput): readonly string[] {
   const duration = Math.max(0.5, input.endTime - input.startTime);
   const startStr = input.startTime.toFixed(3);
   const durationStr = duration.toFixed(3);
 
+  const httpInputFlags = input.inputUrl.startsWith('http')
+    ? ['-rw_timeout', '30000000', '-protocol_whitelist', 'http,tcp']
+    : [];
+
   const baseArgs = [
     '-hide_banner',
     '-loglevel',
     'error',
     '-y',
+    ...httpInputFlags,
     '-ss',
     startStr,
     '-i',
@@ -94,6 +101,12 @@ export function defaultRunFfmpeg(args: readonly string[]): Promise<void> {
       stdio: ['ignore', 'ignore', 'pipe'],
     });
 
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('FFmpeg timed out while processing clip.'));
+    }, FFMPEG_TIMEOUT_MS);
+    timer.unref?.();
+
     const stderrChunks: Buffer[] = [];
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderrChunks.length < 20) {
@@ -102,10 +115,12 @@ export function defaultRunFfmpeg(args: readonly string[]): Promise<void> {
     });
 
     child.on('error', (err) => {
+      clearTimeout(timer);
       reject(new Error(`Failed to launch FFmpeg: ${err.message}`));
     });
 
     child.on('close', (code) => {
+      clearTimeout(timer);
       if (code === 0) {
         resolve();
         return;
@@ -126,6 +141,23 @@ export function createClipService(options: {
 }): ClipService {
   const runner = options.runFfmpeg ?? defaultRunFfmpeg;
   let records = new Map<string, StoredClipRecord>();
+  let activeJobs = 0;
+  let sweptStaleFiles = false;
+
+  async function sweepStaleDiskClipsOnce(): Promise<void> {
+    if (sweptStaleFiles) return;
+    sweptStaleFiles = true;
+    try {
+      const entries = await fs.readdir(options.clipsDir);
+      for (const name of entries) {
+        if (name.endsWith('.mp4')) {
+          await fs.rm(path.join(options.clipsDir, name), { force: true }).catch(() => undefined);
+        }
+      }
+    } catch {
+      // Directory may not exist yet
+    }
+  }
 
   async function pruneOldClips(): Promise<void> {
     if (records.size <= MAX_STORED_CLIPS) {
@@ -145,6 +177,11 @@ export function createClipService(options: {
 
   return {
     async createClip(input: CreateClipJobInput): Promise<ClipResult> {
+      if (activeJobs >= MAX_CONCURRENT_FFMPEG_JOBS) {
+        throw new Error('Too many concurrent clip jobs running. Please wait a moment.');
+      }
+      activeJobs += 1;
+      await sweepStaleDiskClipsOnce();
       await fs.mkdir(options.clipsDir, { recursive: true });
 
       const clipId = crypto.randomUUID();
@@ -194,6 +231,8 @@ export function createClipService(options: {
       } catch (err) {
         await fs.rm(outputPath, { force: true }).catch(() => undefined);
         throw err;
+      } finally {
+        activeJobs = Math.max(0, activeJobs - 1);
       }
     },
 

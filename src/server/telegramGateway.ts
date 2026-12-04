@@ -61,6 +61,7 @@ export interface TelegramGateway {
     targetChatId: string,
     filePath: string,
     caption?: string,
+    fileName?: string,
   ): Promise<SendClipResult>;
 }
 
@@ -149,7 +150,13 @@ function mapTelegramAuthError(err: unknown): AppError {
   if (rpcCode === 'PHONE_NUMBER_INVALID' || message.includes('PHONE_NUMBER_INVALID')) {
     return new AppError('Invalid phone number format for Telegram.', 400);
   }
-  return new AppError(`Telegram error: ${rpcCode || message}`, 502);
+  if (rpcCode === 'CHAT_WRITE_FORBIDDEN' || message.includes('CHAT_WRITE_FORBIDDEN')) {
+    return new AppError('You do not have permission to post videos in that chat.', 403);
+  }
+  if (rpcCode.startsWith('FLOOD_WAIT') || message.includes('FLOOD_WAIT')) {
+    return new AppError('Telegram rate limit reached. Please wait a moment and try again.', 429);
+  }
+  return new AppError('Telegram request failed. Please try again.', 502);
 }
 
 export function createTelegramGateway(options: {
@@ -171,11 +178,16 @@ export function createTelegramGateway(options: {
   let pendingAuth: PendingAuthFlow | null = null;
   let restorePromise: Promise<void> | null = null;
   let peerCache = new Map<string, unknown>();
+  let messageCache = new Map<
+    string,
+    { readonly msg: RawMessageLike & { media: unknown }; readonly expiresAt: number }
+  >();
 
   async function disconnectCurrentClient(): Promise<void> {
     const prev = activeClient;
     activeClient = null;
     peerCache = new Map<string, unknown>();
+    messageCache = new Map();
     if (prev) {
       await prev.disconnect().catch(() => undefined);
     }
@@ -264,6 +276,12 @@ export function createTelegramGateway(options: {
     chatId: string,
     messageId: number,
   ): Promise<RawMessageLike & { media: unknown }> {
+    const cacheKey = `${chatId}:${messageId}`;
+    const cached = messageCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.msg;
+    }
+
     const peer = await resolvePeer(client, chatId);
     const messages = (await client.getMessages(peer, { ids: [messageId] })) as readonly (
       | (RawMessageLike & { media: unknown })
@@ -277,6 +295,15 @@ export function createTelegramGateway(options: {
     if (!mapped) {
       throw new AppError('Selected message does not contain a playable video.', 404);
     }
+
+    const nextCache = new Map(messageCache);
+    if (nextCache.size >= 60) {
+      const oldestKey = nextCache.keys().next().value;
+      if (oldestKey) nextCache.delete(oldestKey);
+    }
+    nextCache.set(cacheKey, { msg, expiresAt: Date.now() + 30_000 });
+    messageCache = nextCache;
+
     return msg;
   }
 
@@ -357,15 +384,26 @@ export function createTelegramGateway(options: {
       }
 
       try {
-        await activeClient.invoke(
+        const signInRes = await activeClient.invoke(
           new Api.auth.SignIn({
             phoneNumber: pendingAuth.phoneNumber,
             phoneCodeHash: pendingAuth.phoneCodeHash,
             phoneCode: code,
           }),
         );
+        if (
+          typeof signInRes === 'object' &&
+          signInRes !== null &&
+          'className' in signInRes &&
+          (signInRes as { className?: string }).className === 'auth.AuthorizationSignUpRequired'
+        ) {
+          throw new AppError('This phone number does not have an existing Telegram account.', 400);
+        }
         return await finalizeLogin(activeClient, pendingAuth.apiId, pendingAuth.apiHash);
       } catch (err) {
+        if (err instanceof AppError) {
+          throw err;
+        }
         const rpcCode =
           typeof err === 'object' && err !== null && 'errorMessage' in err
             ? String((err as { errorMessage?: unknown }).errorMessage)
@@ -455,10 +493,18 @@ export function createTelegramGateway(options: {
       }
 
       const rawMessages = (await client.getMessages(peer, queryParams)) as readonly RawMessageLike[];
-      const items = rawMessages
+      const matched = rawMessages
         .map((msg) => mapMessageToVideoItem(msg, chatId))
-        .filter((item): item is NonNullable<typeof item> => item !== null)
-        .slice(0, query.limit);
+        .filter((item): item is NonNullable<typeof item> => item !== null);
+      const items = matched.slice(0, query.limit);
+
+      if (matched.length > query.limit && items.length > 0) {
+        return {
+          items,
+          hasMore: true,
+          nextOffsetId: items[items.length - 1].id,
+        };
+      }
 
       const lastRaw = rawMessages[rawMessages.length - 1];
       const hasMore = rawMessages.length >= fetchLimit && Boolean(lastRaw);
@@ -484,7 +530,16 @@ export function createTelegramGateway(options: {
       }
 
       const msg = await fetchVideoMessage(client, chatId, messageId);
-      const downloaded = await client.downloadMedia(msg.media, { thumb: 1 });
+      const rawThumbs = (
+        msg.media as { document?: { thumbs?: readonly { className?: string }[] } } | null
+      )?.document?.thumbs;
+      const validThumbs = (rawThumbs ?? []).filter((t) => t?.className !== 'PhotoPathSize');
+      if (validThumbs.length === 0) {
+        return null;
+      }
+
+      const thumbIndex = Math.max(0, Math.min(1, validThumbs.length - 1));
+      const downloaded = await client.downloadMedia(msg.media, { thumb: thumbIndex });
       if (!Buffer.isBuffer(downloaded) || downloaded.length === 0) {
         return null;
       }
@@ -536,21 +591,29 @@ export function createTelegramGateway(options: {
       targetChatId: string,
       filePath: string,
       caption?: string,
+      fileName?: string,
     ): Promise<SendClipResult> {
       await ensureSessionRestored();
       const client = requireAuthenticatedClient();
       const peer = await resolvePeer(client, targetChatId);
 
-      const sent = await client.sendFile(peer, {
-        file: filePath,
-        caption: caption || undefined,
-        supportsStreaming: true,
-      });
+      try {
+        const sent = await client.sendFile(peer, {
+          file: filePath,
+          caption: caption || undefined,
+          supportsStreaming: true,
+          ...(fileName
+            ? { attributes: [new Api.DocumentAttributeFilename({ fileName })] }
+            : {}),
+        });
 
-      return {
-        sentMessageId: String(sent.id),
-        targetChatId,
-      };
+        return {
+          sentMessageId: String(sent.id),
+          targetChatId,
+        };
+      } catch (err) {
+        throw mapTelegramAuthError(err);
+      }
     },
   };
 }

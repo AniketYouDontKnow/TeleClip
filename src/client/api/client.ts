@@ -14,13 +14,23 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: {
       'Content-Type': 'application/json',
+      'X-Requested-With': 'TeleClip',
       ...(init?.headers ?? {}),
     },
   });
 
-  const payload = (await response.json()) as ApiEnvelope<T>;
-  if (!response.ok || !payload.success || payload.data === null) {
-    throw new Error(payload.error || `Request failed (${response.status})`);
+  const rawText = await response.text();
+  let payload: ApiEnvelope<T> | null = null;
+  if (rawText) {
+    try {
+      payload = JSON.parse(rawText) as ApiEnvelope<T>;
+    } catch {
+      payload = null;
+    }
+  }
+
+  if (!response.ok || !payload || !payload.success || payload.data === null) {
+    throw new Error(payload?.error || `Request failed (${response.status})`);
   }
   return payload.data;
 }

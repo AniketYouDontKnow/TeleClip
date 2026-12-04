@@ -6,6 +6,7 @@ const CLIP_ID_REGEX = /^[a-f0-9-]{8,64}$/i;
 
 const MIN_CLIP_SECONDS = 0.5;
 const MAX_CLIP_SECONDS = 3600;
+const MAX_VIDEO_TIMESTAMP_SECONDS = 86400;
 
 export const sendCodeSchema = z.object({
   apiId: z.coerce.number().int().positive().optional(),
@@ -56,8 +57,8 @@ export const clipRequestSchema = z
   .object({
     chatId: z.string().regex(TELEGRAM_CHAT_ID_REGEX, 'Invalid Telegram chat ID'),
     messageId: z.coerce.number().int().positive(),
-    startTime: z.number().min(0),
-    endTime: z.number().positive(),
+    startTime: z.number().finite().min(0).max(MAX_VIDEO_TIMESTAMP_SECONDS),
+    endTime: z.number().finite().positive().max(MAX_VIDEO_TIMESTAMP_SECONDS),
     mode: z.enum(['fast', 'accurate']).default('fast'),
     title: z.string().trim().max(160).optional(),
   })

@@ -110,7 +110,7 @@ describe('clipService & FFmpeg command builder', () => {
       outPath,
     ]);
 
-    const service = createClipService({ clipsDir: tempDir });
+    const service = createClipService({ clipsDir: path.join(tempDir, 'clips') });
     const clipped = await service.createClip({
       inputUrl: outPath,
       title: 'Real FFmpeg Cut',

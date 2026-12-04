@@ -151,17 +151,37 @@ describe('telegramGateway & config', () => {
     expect(chats[0].id).toBe('me');
     expect(chats[1].title).toBe('X-Files Archive');
 
-    // List videos
+    // List videos (both standard filter and includeFiles overflow pagination)
     const videos = await gw.listVideos('-100777', { limit: 20, offsetId: 0, includeFiles: false });
     expect(videos.items).toHaveLength(1);
     expect(videos.items[0].title).toBe('UFO Footage');
 
-    // Thumbnail download + disk cache hit on second call
+    vi.mocked(fakeClient.getMessages).mockResolvedValueOnce([
+      {
+        id: 60,
+        message: 'Part 1',
+        date: 1700000200,
+        media: { document: { mimeType: 'video/mp4', size: 512, thumbs: [], attributes: [] } },
+      },
+      {
+        id: 59,
+        message: 'Part 2',
+        date: 1700000100,
+        media: { document: { mimeType: 'video/mp4', size: 512, thumbs: [], attributes: [] } },
+      },
+    ]);
+    const fileScanPage = await gw.listVideos('-100777', { limit: 1, offsetId: 100, includeFiles: true });
+    expect(fileScanPage.items).toHaveLength(1);
+    expect(fileScanPage.hasMore).toBe(true);
+    expect(fileScanPage.nextOffsetId).toBe(60);
+
+    // Thumbnail download uses index 0 safely for 1-element thumbs + disk cache hit on second call
     const thumb1 = await gw.getVideoThumbnail('-100777', 55);
     const thumb2 = await gw.getVideoThumbnail('-100777', 55);
     expect(thumb1?.length).toBeGreaterThan(0);
     expect(thumb2).toEqual(thumb1);
     expect(fakeClient.downloadMedia).toHaveBeenCalledTimes(1);
+    expect(fakeClient.downloadMedia).toHaveBeenCalledWith(expect.anything(), { thumb: 0 });
 
     // Stream chunks and verify iter.close() called on early break
     const meta = await gw.getVideoMeta('-100777', 55);
@@ -243,6 +263,12 @@ describe('telegramGateway & config', () => {
 
     rpcMode = 'PHONE_NUMBER_INVALID';
     await expect(gw.sendCode({ phoneNumber: '+14155550100' })).rejects.toThrow(/Invalid phone number/);
+
+    rpcMode = 'FLOOD_WAIT_42';
+    await expect(gw.sendCode({ phoneNumber: '+14155550100' })).rejects.toThrow(/rate limit/);
+
+    rpcMode = 'CHAT_WRITE_FORBIDDEN';
+    await expect(gw.sendCode({ phoneNumber: '+14155550100' })).rejects.toThrow(/permission/);
 
     await expect(gw.verifyCode('12345')).rejects.toThrow(/No active verification/);
     await expect(gw.verifyPassword('pw')).rejects.toThrow(/Two-factor password is not currently requested/);

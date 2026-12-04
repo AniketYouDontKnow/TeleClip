@@ -12,6 +12,7 @@ Derived interactively and approved by user before implementation (`Full-Stack We
 ## Task Report
 - **RED Baseline**: Added 8 initial test suites (`time`, `schemas`, `rangeParser`, `sessionStore`, `clipService`, `telegramMapper`, `api`, `App`), executed `npm test`, verified RED failure before production implementation, and committed checkpoint `ad3f506` (`test: add unit, integration, and UI tests for Telegram video clipper`).
 - **GREEN Implementation**: Implemented shared schemas/time utilities, AES-256-GCM session store, 512 KB-aligned HTTP Range chunk streaming, GramJS MTProto gateway, FFmpeg clip runner (`shell: false`), Express routers with CSRF/origin protection, and React Studio UI. Expanded to 9 test suites (40 tests) including real `ffmpeg` child-process synthesis & clipping verification.
+- **Refactor & Hardening**: Addressed all findings from `code-reviewer` and `security-reviewer`: added `Host` header DNS-rebinding protection, `Sec-Fetch-Site` + JSON `Content-Type` CSRF enforcement, `Cross-Origin-Resource-Policy: same-origin` + `Content-Security-Policy`, auth/clip rate limiting, random per-save `scrypt` salt + pinned 16-byte GCM auth tag, safe single-thumbnail index (`thumb: 0` when `validThumbs.length === 1`), exact `includeFiles` pagination cursor, `HEAD` stream short-circuit + backpressure listener cleanup, FFmpeg `-rw_timeout` + job concurrency/timeout cap, and race-safe chat switching in React.
 
 ## Test Specification
 

@@ -120,6 +120,37 @@ describe('Express API integration', () => {
     });
     const app = createApp({ gateway, clipService, getInternalBaseUrl: () => 'http://127.0.0.1:3001' });
 
+    // DNS rebinding Host header blocked with 403
+    const dnsRebind = await invokeApp(app, {
+      path: '/api/chats',
+      headers: { Host: 'attacker.rebind.example.com:3001' },
+    });
+    expect(dnsRebind.status).toBe(403);
+
+    // Sec-Fetch-Site: cross-site blocked with 403
+    const crossSite = await invokeApp(app, {
+      method: 'POST',
+      path: '/api/auth/logout',
+      headers: { 'Sec-Fetch-Site': 'cross-site' },
+      body: {},
+    });
+    expect(crossSite.status).toBe(403);
+
+    // Non-JSON POST blocked with 415 (prevents HTML form CSRF)
+    const formPost = await invokeApp(app, {
+      method: 'POST',
+      path: '/api/auth/logout',
+      headers: { 'Content-Type': 'text/plain' },
+    });
+    expect(formPost.status).toBe(415);
+
+    // IPv6 loopback Host header allowed
+    const ipv6Status = await invokeApp(app, {
+      path: '/api/auth/status',
+      headers: { Host: '[::1]:3001' },
+    });
+    expect(ipv6Status.status).toBe(200);
+
     // Cross-origin POST blocked by CSRF guard
     const csrfBlocked = await invokeApp(app, {
       method: 'POST',
@@ -241,6 +272,14 @@ describe('Express API integration', () => {
     });
     expect(badRange.status).toBe(416);
 
+    // HEAD probe returns headers without streaming body
+    const headStream = await invokeApp(app, {
+      method: 'HEAD' as 'GET',
+      path: '/api/chats/-100999/videos/101/stream',
+    });
+    expect(headStream.status).toBe(200);
+    expect(headStream.headers['content-length']).toBe('26');
+
     // Full 200 stream
     const fullStream = await invokeApp(app, {
       path: '/api/chats/-100999/videos/101/stream',
@@ -336,5 +375,62 @@ describe('Express API integration', () => {
     // Ticket is revoked immediately after clip job finishes
     const revokedPath = new URL(capturedInputUrl).pathname;
     expect((await invokeApp(appWithLiveTicket, { path: revokedPath })).status).toBe(404);
+
+    // Sanitized FFmpeg error & concurrency error responses
+    const failingApp = createApp({
+      gateway,
+      clipService: createClipService({
+        clipsDir: tempDir,
+        runFfmpeg: async () => {
+          throw new Error('FFmpeg exited with code 1: C:\\secret\\path.mp4');
+        },
+      }),
+      getInternalBaseUrl: () => 'http://127.0.0.1:3001',
+    });
+    const sanitized500 = await invokeApp(failingApp, {
+      method: 'POST',
+      path: '/api/clips',
+      body: { chatId: '-100999', messageId: 101, startTime: 0, endTime: 2, mode: 'fast' },
+    });
+    expect(sanitized500.status).toBe(500);
+    expect((sanitized500.body as { error: string }).error).not.toContain('C:\\secret');
+
+    // Missing FFmpeg & concurrency limit mapping
+    const missingFfmpegApp = createApp({
+      gateway,
+      clipService: createClipService({
+        clipsDir: tempDir,
+        runFfmpeg: async () => {
+          throw new Error('Failed to launch FFmpeg: ENOENT');
+        },
+      }),
+      getInternalBaseUrl: () => 'http://127.0.0.1:3001',
+    });
+    const missingRes = await invokeApp(missingFfmpegApp, {
+      method: 'POST',
+      path: '/api/clips',
+      body: { chatId: '-100999', messageId: 101, startTime: 0, endTime: 2, mode: 'fast' },
+    });
+    expect(missingRes.status).toBe(500);
+    expect((missingRes.body as { error: string }).error).toContain('FFmpeg is not installed');
+
+    // Auth verify-code & verify-password invalid input routes (400 via next(err))
+    expect(
+      (await invokeApp(app, { method: 'POST', path: '/api/auth/verify-code', body: { code: 'x' } }))
+        .status,
+    ).toBe(400);
+    expect(
+      (
+        await invokeApp(app, {
+          method: 'POST',
+          path: '/api/auth/verify-password',
+          body: { password: '' },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Missing thumbnail returns 404
+    vi.mocked(gateway.getVideoThumbnail).mockResolvedValueOnce(null);
+    expect((await invokeApp(app, { path: '/api/chats/-100999/videos/101/thumb' })).status).toBe(404);
   });
 });

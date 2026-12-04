@@ -50,7 +50,7 @@ export function createClipRouters(options: {
 
   internalStreamRouter.get('/:token', async (req, res, next) => {
     try {
-      const remoteAddr = req.ip ?? req.socket.remoteAddress ?? '';
+      const remoteAddr = req.socket?.remoteAddress ?? '';
       const isLoopback =
         remoteAddr === '127.0.0.1' ||
         remoteAddr === '::1' ||
@@ -153,6 +153,7 @@ export function createClipRouters(options: {
         payload.targetChatId,
         clip.filePath,
         payload.caption,
+        clip.fileName,
       );
 
       const body: ApiEnvelope<SendClipResult> = {

@@ -144,7 +144,7 @@ export function AuthWizard({ status, onStatusChange }: AuthWizardProps): React.J
                     id="api-id-input"
                     type="text"
                     inputMode="numeric"
-                    required={!status.hasConfiguredApiCredentials}
+                    required={showApiFields || !status.hasConfiguredApiCredentials}
                     placeholder="e.g. 12345678"
                     value={apiId}
                     onChange={(e) => setApiId(e.target.value)}
@@ -159,7 +159,7 @@ export function AuthWizard({ status, onStatusChange }: AuthWizardProps): React.J
                   <input
                     id="api-hash-input"
                     type="password"
-                    required={!status.hasConfiguredApiCredentials}
+                    required={showApiFields || !status.hasConfiguredApiCredentials}
                     placeholder="32-character hex hash"
                     value={apiHash}
                     onChange={(e) => setApiHash(e.target.value)}

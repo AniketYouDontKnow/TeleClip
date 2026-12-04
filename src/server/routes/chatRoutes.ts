@@ -8,6 +8,14 @@ import type { ApiEnvelope, ChatSummary, VideoPage } from '../../shared/types.js'
 import { computeAlignedChunkPlan, parseHttpRange } from '../rangeParser.js';
 import { AppError, type TelegramGateway } from '../telegramGateway.js';
 
+const ALLOWED_STREAM_MIMES = new Set([
+  'video/mp4',
+  'video/webm',
+  'video/ogg',
+  'video/quicktime',
+  'video/x-matroska',
+]);
+
 export async function pipeTelegramVideoStream(
   req: Request,
   res: Response,
@@ -25,8 +33,9 @@ export async function pipeTelegramVideoStream(
 
   const chunkPlan = computeAlignedChunkPlan(rangePlan.start, rangePlan.end);
 
+  const safeMime = ALLOWED_STREAM_MIMES.has(meta.mimeType) ? meta.mimeType : 'video/mp4';
   res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', meta.mimeType || 'video/mp4');
+  res.setHeader('Content-Type', safeMime);
   res.setHeader('Content-Length', String(rangePlan.contentLength));
   res.setHeader('Cache-Control', 'no-store');
 
@@ -35,6 +44,11 @@ export async function pipeTelegramVideoStream(
     res.setHeader('Content-Range', `bytes ${rangePlan.start}-${rangePlan.end}/${meta.size}`);
   } else {
     res.status(200);
+  }
+
+  if (req.method === 'HEAD') {
+    res.end();
+    return;
   }
 
   let closed = false;
@@ -73,8 +87,13 @@ export async function pipeTelegramVideoStream(
     const canContinue = res.write(slice);
     if (!canContinue && !closed && !res.writableEnded) {
       await new Promise<void>((resolve) => {
-        res.once('drain', resolve);
-        res.once('close', resolve);
+        const onDone = (): void => {
+          res.off('drain', onDone);
+          res.off('close', onDone);
+          resolve();
+        };
+        res.on('drain', onDone);
+        res.on('close', onDone);
       });
     }
 
