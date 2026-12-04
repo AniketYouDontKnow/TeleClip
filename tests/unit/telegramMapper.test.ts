@@ -36,6 +36,71 @@ describe('telegramMapper', () => {
     expect(channel.id).toBe('-100555666');
     expect(channel.kind).toBe('channel');
     expect(channel.username).toBe('cinema_archive');
+    const group = mapDialogToChatSummary(
+      {
+        id: { toString: () => '-555111' },
+        name: 'Editors Room',
+        unreadCount: 0,
+        isUser: false,
+        isGroup: true,
+        isChannel: false,
+      },
+      '777',
+    );
+    expect(group.kind).toBe('group');
+    expect(group.title).toBe('Editors Room');
+    expect(group.lastMessageDate).toBeNull();
+
+    const dm = mapDialogToChatSummary(
+      {
+        id: 888,
+        unreadCount: -1,
+        isUser: true,
+        isGroup: false,
+        isChannel: false,
+      },
+      null,
+    );
+    expect(dm.kind).toBe('user');
+    expect(dm.title).toBe('Chat 888');
+    expect(dm.unreadCount).toBe(0);
+  });
+
+  it('maps uncompressed video file uploads by extension even without DocumentAttributeVideo', () => {
+    const mkvDoc = mapMessageToVideoItem(
+      {
+        id: 99,
+        message: '',
+        media: {
+          document: {
+            mimeType: 'application/octet-stream',
+            size: 2048,
+            thumbs: [],
+            attributes: [{ className: 'DocumentAttributeFilename', fileName: 'movie_cut.mkv' }],
+          },
+        },
+      },
+      'me',
+    );
+    expect(mkvDoc?.title).toBe('movie_cut.mkv');
+    expect(mkvDoc?.mimeType).toBe('video/mp4');
+    expect(mkvDoc?.hasThumb).toBe(false);
+
+    const pdfDoc = mapMessageToVideoItem(
+      {
+        id: 100,
+        message: 'report',
+        media: {
+          document: {
+            mimeType: 'application/pdf',
+            size: 1024,
+            attributes: [{ className: 'DocumentAttributeFilename', fileName: 'report.pdf' }],
+          },
+        },
+      },
+      'me',
+    );
+    expect(pdfDoc).toBeNull();
   });
 
   it('extracts video metadata from Telegram document messages and ignores non-video messages', () => {

@@ -227,4 +227,188 @@ describe('App UI workflow', () => {
       expect(screen.getByText(/Sent to Telegram/i)).toBeInTheDocument();
     });
   });
+
+  it('supports 2FA password login, chat filtering, file-scan pagination, trimmer sliders/nudges, and sign out', async () => {
+    let stage: 'unauthenticated' | 'awaiting_password' | 'authenticated' = 'awaiting_password';
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+
+      if (url === '/api/auth/status') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              stage,
+              hasConfiguredApiCredentials: true,
+              defaultApiId: 999888,
+              maskedPhone: '+1******2671',
+              user:
+                stage === 'authenticated'
+                  ? { id: '777', firstName: 'Sam', lastName: '', username: null, phone: '+14155552671' }
+                  : null,
+            },
+            error: null,
+          }),
+        );
+      }
+
+      if (url === '/api/auth/verify-password' && method === 'POST') {
+        const parsed = JSON.parse(String(init?.body ?? '{}')) as { password?: string };
+        if (parsed.password === 'wrong') {
+          return new Response(
+            JSON.stringify({ success: false, data: null, error: 'Incorrect 2FA cloud password' }),
+            { status: 400 },
+          );
+        }
+        stage = 'authenticated';
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              stage: 'authenticated',
+              hasConfiguredApiCredentials: true,
+              defaultApiId: 999888,
+              maskedPhone: '+1******2671',
+              user: { id: '777', firstName: 'Sam', lastName: '', username: null, phone: '+14155552671' },
+            },
+            error: null,
+          }),
+        );
+      }
+
+      if (url === '/api/auth/logout' && method === 'POST') {
+        stage = 'unauthenticated';
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              stage: 'unauthenticated',
+              hasConfiguredApiCredentials: true,
+              defaultApiId: 999888,
+              maskedPhone: null,
+              user: null,
+            },
+            error: null,
+          }),
+        );
+      }
+
+      if (url === '/api/chats') {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: [
+              { id: 'me', title: 'Saved Messages', kind: 'saved', unreadCount: 0, lastMessageDate: null, username: null },
+              { id: '-500', title: 'Editors Group', kind: 'group', unreadCount: 5, lastMessageDate: null, username: 'editors' },
+              { id: '404', title: 'Alice Direct', kind: 'user', unreadCount: 0, lastMessageDate: null, username: 'alice' },
+            ],
+            error: null,
+          }),
+        );
+      }
+
+      if (url.startsWith('/api/chats/')) {
+        const isLoadMore = url.includes('offsetId=50');
+        return new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              items: [
+                {
+                  id: isLoadMore ? 49 : 50,
+                  chatId: 'me',
+                  title: isLoadMore ? 'Older Clip' : 'Saved Clip With Thumb',
+                  caption: 'Saved Clip',
+                  fileName: 'saved.mp4',
+                  mimeType: 'video/mp4',
+                  size: 1048576,
+                  duration: 60,
+                  width: 1280,
+                  height: 720,
+                  date: '2026-12-04T03:00:00.000Z',
+                  hasThumb: true,
+                },
+              ],
+              hasMore: !isLoadMore,
+              nextOffsetId: isLoadMore ? null : 50,
+            },
+            error: null,
+          }),
+        );
+      }
+
+      return new Response(JSON.stringify({ success: false, data: null, error: 'Clip failed' }), {
+        status: 500,
+      });
+    });
+
+    vi.stubGlobal('fetch', fetchMock);
+    render(<App />);
+
+    // 1. 2FA screen: test wrong password alert then valid password
+    const pwInput = await screen.findByLabelText(/2FA Cloud Password/i);
+    fireEvent.change(pwInput, { target: { value: 'wrong' } });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Account/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Incorrect 2FA/i);
+    });
+
+    fireEvent.change(pwInput, { target: { value: 'correct-pw' } });
+    fireEvent.click(screen.getByRole('button', { name: /Unlock Account/i }));
+
+    // 2. Chat sidebar tabs + search
+    await waitFor(() => {
+      expect(screen.getByText('Editors Group')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Groups' }));
+    expect(screen.getByText('Editors Group')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'All' }));
+
+    fireEvent.change(screen.getByLabelText(/Search chats/i), { target: { value: 'Saved' } });
+    expect(screen.queryByText('Editors Group')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Saved Messages').length).toBeGreaterThanOrEqual(1);
+
+    // 3. VideoGrid: toggle includeFiles, Load Older Videos, open video
+    await waitFor(() => {
+      expect(screen.getByText('Saved Clip With Thumb')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Load Older Videos/i }));
+    await waitFor(() => {
+      expect(screen.getByText('Older Clip')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByLabelText(/Also scan uncompressed video files/i));
+    await waitFor(() => {
+      expect(screen.getByText('Saved Clip With Thumb')).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByText('Saved Clip With Thumb'));
+
+    // 4. VideoClipper controls: sliders, Set Start/End, Preview, Loop, Accurate mode, nudges
+    fireEvent.change(screen.getByLabelText('Start Slider'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('End Slider'), { target: { value: '25' } });
+    fireEvent.click(screen.getByRole('button', { name: /\[ Set Start Here/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Set End Here \]/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Preview Clip/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Loop$/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Accurate/i }));
+    fireEvent.click(screen.getAllByRole('button', { name: '+1s' })[0]);
+    fireEvent.click(screen.getAllByRole('button', { name: '-1s' })[1]);
+
+    // Trigger clip error alert cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Create Clip/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/Clip failed/i);
+    });
+
+    // 5. Sign Out returns to login screen with saved API credentials banner
+    fireEvent.click(screen.getByLabelText('Sign out'));
+    await waitFor(() => {
+      expect(screen.getByText(/Saved Telegram API credentials ready/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    expect(screen.getByLabelText(/API ID/i)).toBeInTheDocument();
+  });
 });
